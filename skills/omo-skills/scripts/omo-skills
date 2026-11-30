@@ -1,0 +1,236 @@
+#!/bin/sh
+# omo-skills: let any coding agent use the skills and memory of the omo installed on this machine.
+# Every call resolves omo again, so an omo update is picked up without touching this repo.
+set -eu
+
+die() {
+	printf 'omo-skills: %s\n' "$*" >&2
+	exit 1
+}
+
+# Follow a symlink chain without GNU `readlink -f` (macOS ships BSD readlink).
+resolve_link() {
+	p=$1
+	while [ -L "$p" ]; do
+		t=$(readlink "$p")
+		case $t in
+		/*) p=$t ;;
+		*) p=$(dirname "$p")/$t ;;
+		esac
+	done
+	printf '%s/%s\n' "$(cd "$(dirname "$p")" && pwd -P)" "$(basename "$p")"
+}
+
+# The omo-ai package of the omo you would launch: the `omo` on PATH first,
+# then ~/.omo/omo-versions/current, then the highest installed version.
+package_root() {
+	if bin=$(command -v omo 2>/dev/null) && [ -n "$bin" ]; then
+		root=$(dirname "$(dirname "$(resolve_link "$bin")")")
+		if [ -d "$root/plugin/skills" ]; then
+			printf '%s\n' "$root"
+			return 0
+		fi
+	fi
+	base=$HOME/.omo/omo-versions
+	if [ -d "$base/current/node_modules/omo-ai/plugin/skills" ]; then
+		(cd "$base/current/node_modules/omo-ai" && pwd -P)
+		return 0
+	fi
+	latest=$(for d in "$base"/*; do
+		v=${d##*/}
+		printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' && printf '%s\n' "$v"
+	done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+	if [ -n "$latest" ] && [ -d "$base/$latest/node_modules/omo-ai/plugin/skills" ]; then
+		printf '%s\n' "$base/$latest/node_modules/omo-ai"
+		return 0
+	fi
+	return 1
+}
+
+package_version() {
+	sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$1/package.json" | head -n 1
+}
+
+# The user's own memory repo: ~/.omo/memory/agents/<user>-<8 hex>/repo, newest first.
+# OMO_MEMORY_DIR picks another one.
+memory_dir() {
+	if [ -n "${OMO_MEMORY_DIR:-}" ]; then
+		[ -d "$OMO_MEMORY_DIR" ] || die "OMO_MEMORY_DIR does not exist: $OMO_MEMORY_DIR"
+		printf '%s\n' "$OMO_MEMORY_DIR"
+		return 0
+	fi
+	user=$(id -un)
+	best=
+	for d in "$HOME/.omo/memory/agents/$user"-*; do
+		suffix=${d##*/"$user"-}
+		printf '%s' "$suffix" | grep -Eq '^[0-9a-f]{8}$' && [ -d "$d/repo/system" ] || continue
+		if [ -z "$best" ] || [ "$d" -nt "$best" ]; then best=$d; fi
+	done
+	[ -n "$best" ] || return 1
+	printf '%s\n' "$best/repo"
+}
+
+# Skill roots in precedence order: a name found in an earlier root wins.
+skill_roots() {
+	[ -d "$HOME/.omo/skills" ] && printf 'personal\t%s\n' "$HOME/.omo/skills"
+	if pkg=$(package_root); then
+		printf 'omo\t%s\n' "$pkg/plugin/skills"
+		[ -d "$pkg/plugin/skills-conditional" ] && printf 'omo-conditional\t%s\n' "$pkg/plugin/skills-conditional"
+	fi
+	if mem=$(memory_dir) && [ -d "$mem/skills" ]; then
+		printf 'memory\t%s\n' "$mem/skills"
+	fi
+	return 0
+}
+
+# The description field of a SKILL.md frontmatter, folded onto one line.
+skill_description() {
+	awk '
+		NR == 1 { if ($0 != "---") exit; next }
+		$0 == "---" { exit }
+		collecting {
+			if ($0 ~ /^[ \t]/) { sub(/^[ \t]+/, ""); out = out (out == "" ? "" : " ") $0; next }
+			exit
+		}
+		/^description:/ {
+			v = $0; sub(/^description:[ \t]*/, "", v)
+			if (v == ">" || v == "|" || v == ">-" || v == "|-" || v == "") { collecting = 1; next }
+			out = v; exit
+		}
+		END {
+			gsub(/^["\047]|["\047]$/, "", out)
+			print out
+		}
+	' "$1"
+}
+
+list_skills() {
+	seen=' '
+	skill_roots | while IFS="$(printf '\t')" read -r source root; do
+		for f in "$root"/*/SKILL.md; do
+			[ -f "$f" ] || continue
+			name=$(basename "$(dirname "$f")")
+			case $seen in *" $name "*) continue ;; esac
+			seen="$seen$name "
+			desc=$(skill_description "$f" | cut -c 1-200)
+			printf '%s\t%s\t%s\n' "$name" "$source" "$desc"
+		done
+	done
+}
+
+skill_dir() {
+	name=$1
+	skill_roots | while IFS="$(printf '\t')" read -r _ root; do
+		if [ -f "$root/$name/SKILL.md" ]; then
+			printf '%s\n' "$root/$name"
+			break
+		fi
+	done
+}
+
+need_memory() {
+	memory_dir || die "no omo memory repo found under ~/.omo/memory/agents (set OMO_MEMORY_DIR)"
+}
+
+cmd_where() {
+	if pkg=$(package_root); then
+		printf 'omo: %s (%s)\n' "$(package_version "$pkg")" "$pkg"
+	else
+		printf 'omo: not found (install omo, or put it on PATH)\n'
+	fi
+	if mem=$(memory_dir); then
+		printf 'memory: %s\n' "$mem"
+	else
+		printf 'memory: not found\n'
+	fi
+	skill_roots | while IFS="$(printf '\t')" read -r source root; do
+		printf 'skills[%s]: %s\n' "$source" "$root"
+	done
+}
+
+cmd_memory() {
+	mem=$(need_memory)
+	find "$mem/system" -name '*.md' -type f | LC_ALL=C sort | while read -r f; do
+		printf '<<< %s >>>\n' "${f#"$mem"/}"
+		cat "$f"
+		printf '\n'
+	done
+}
+
+cmd_index() {
+	mem=$(need_memory)
+	(cd "$mem" && find . -name '*.md' -type f ! -path './system/*' ! -path './.git/*' | sed 's|^\./||' | LC_ALL=C sort)
+}
+
+cmd_recall() {
+	[ $# -gt 0 ] || die "usage: omo-skills recall <word> [word...]"
+	mem=$(need_memory)
+	pattern=$(printf '%s|' "$@")
+	pattern=${pattern%|}
+	grep -rIilE --include='*.md' --exclude-dir=.git -- "$pattern" "$mem" 2>/dev/null | head -n 30 | while read -r f; do
+		printf '== %s\n' "${f#"$mem"/}"
+		grep -inE -m 3 -- "$pattern" "$f" | cut -c 1-300
+	done
+}
+
+cmd_read() {
+	[ $# -eq 1 ] || die "usage: omo-skills read <path inside the memory repo>"
+	case $1 in /* | *..*) die "path must be relative to the memory repo, without '..': $1" ;; esac
+	mem=$(need_memory)
+	[ -f "$mem/$1" ] || die "no such memory file: $1"
+	cat "$mem/$1"
+}
+
+cmd_update() {
+	self=$(resolve_link "$0")
+	repo=$(cd "$(dirname "$self")/../../.." && pwd -P)
+	[ -d "$repo/.git" ] || die "not a git checkout: $repo"
+	git -C "$repo" pull --ff-only --quiet
+	sh "$repo/install.sh"
+}
+
+usage() {
+	cat <<'EOF'
+omo-skills: use the skills and memory of the omo installed on this machine.
+
+  omo-skills where              omo version, memory repo and skill roots in use
+  omo-skills list               every skill: name, source, description
+  omo-skills show <skill>       a skill's SKILL.md (first line names its directory)
+  omo-skills path <skill>       a skill's directory
+  omo-skills memory             the always-on memory blocks (system/), as omo loads them
+  omo-skills index              every other memory file, by path
+  omo-skills recall <word>...   memory files matching any word, with the matching lines
+  omo-skills read <path>        one memory file, path as printed by index or recall
+  omo-skills update             pull this repo and re-run the installer
+EOF
+}
+
+cmd=${1:-help}
+[ $# -gt 0 ] && shift
+case $cmd in
+where) cmd_where ;;
+list) list_skills ;;
+show)
+	[ $# -eq 1 ] || die "usage: omo-skills show <skill>"
+	dir=$(skill_dir "$1")
+	[ -n "$dir" ] || die "no skill named '$1' (see: omo-skills list)"
+	printf '<!-- skill-dir: %s -->\n' "$dir"
+	cat "$dir/SKILL.md"
+	;;
+path)
+	[ $# -eq 1 ] || die "usage: omo-skills path <skill>"
+	dir=$(skill_dir "$1")
+	[ -n "$dir" ] || die "no skill named '$1' (see: omo-skills list)"
+	printf '%s\n' "$dir"
+	;;
+memory) cmd_memory ;;
+index) cmd_index ;;
+recall) cmd_recall "$@" ;;
+read) cmd_read "$@" ;;
+update) cmd_update ;;
+help | -h | --help) usage ;;
+*)
+	usage >&2
+	exit 2
+	;;
+esac
