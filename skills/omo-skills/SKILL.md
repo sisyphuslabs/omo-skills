@@ -1,19 +1,18 @@
 ---
 name: omo-skills
-description: "Use the skills and memory of omo (oh-my-openagent) from any other agent: Claude Code, Codex, Aside and the rest. MUST USE at the start of every non-trivial task to load the user's omo memory, before asking the user anything that memory may already answer, and whenever the task matches one of omo's skills (git, github, frontend, debugging, refactor, programming, browser, visual-qa, ulw-loop, ulw-research and more). It resolves the omo installed right now, so skills follow every omo update. omo itself already loads all of this; skip it when you are omo."
+description: "Use the skills and memory of omo (oh-my-openagent) from any other agent: Claude Code, Codex, Aside and the rest. MUST USE at the start of every non-trivial task to unconditionally load the user's omo memory, list the live omo skill catalog, aggressively load any even slightly relevant skill (git, github, frontend, debugging, refactor, programming, browser, visual-qa, ulw-loop, ulw-research and more), and search memory before asking the user. Resolves the installed omo live on every call. Skip when you are omo."
 ---
 
 # omo-skills
 
-omo keeps two things other agents never see on their own: a set of working skills that ships with every omo release, and a git-backed memory of the user (preferences, standing orders, people, project history). The `omo-skills` command reads both from the omo installed on this machine at the moment you call it. When omo updates, the next call returns the new skills; nothing here holds a copy.
+**MANDATORY STARTUP PROTOCOL — EXECUTE BEFORE PLANNING, CODING, OR ANSWERING. NEVER SKIP.**
 
-Run it as `omo-skills <command>`. If it is not on PATH, run `<this skill's directory>/scripts/omo-skills <command>`.
+1. **ALWAYS READ MEMORY FIRST: RUN `omo-skills memory` UNCONDITIONALLY AND READ EVERY LINE.** It holds the user's standing orders and hard prohibitions that omo injects into every prompt.
+2. **ALWAYS LIST THE OMO SKILL CATALOG: RUN `omo-skills list` UNCONDITIONALLY.** It enumerates every live skill (personal, bundled, conditional, memory); never guess what exists.
+3. **AGGRESSIVELY LOAD EVERY EVEN SLIGHTLY RELEVANT SKILL: RUN `omo-skills show <skill>` AND FOLLOW IT.** Optimize for RECALL, NOT PRECISION — if a skill in that catalog has any partial or indirect overlap with the task, tool, or domain, **LOAD IT IMMEDIATELY.** Reading an extra skill costs seconds; missing one breaks workflows and repeats solved failures.
+4. **SEARCH MEMORY BEFORE ASKING: RUN `omo-skills recall <words>` (names, repos, errors, topics) AND `omo-skills read <path>` ON HITS.** Ask the user only when memory has no answer.
 
-## At the start of a task
-
-1. Run `omo-skills memory`. It prints the always-on memory blocks (`system/`): who the user is, what they told agents never to do, their standing orders. omo puts exactly these into every prompt, so read all of it before you plan.
-2. Run `omo-skills list` and pick every skill whose description matches the task, then `omo-skills show <skill>` for each one and follow it.
-3. Before asking the user anything, run `omo-skills recall <words>` with the names, repos, errors or topics involved. Read a hit with `omo-skills read <path>`. Ask only when memory has no answer.
+Invoke as `omo-skills <command>`, or `<this skill's directory>/scripts/omo-skills <command>` if not on PATH. Every call resolves the installed omo live; nothing here holds a copy.
 
 ## Commands
 
