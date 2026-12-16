@@ -55,9 +55,9 @@ An agent rarely types these itself. The installed skill tells it to load `omo-sk
 | `list` | one line per skill: name, source, description |
 | `show <skill>` | the skill's `SKILL.md`, its directory on the first line |
 | `path <skill>` | the skill's directory |
-| `memory` | the always-on memory blocks (`system/`), as omo puts them in every prompt |
-| `index` | the path of every other memory file |
-| `recall <word>...` | memory files that match any word, with the matching lines |
+| `memory [part]` | the always-on memory blocks (`system/`) that omo puts in every prompt, minus expired ones, in parts that fit an agent's output limit; each part names the next |
+| `index [dir]` | how many other memory files each directory holds, or the files under one directory |
+| `recall <word>...` | memory files that match any word, most matches first, with the matching lines |
 | `read <path>` | one memory file |
 | `update` | pull this repo and re-run the installer |
 

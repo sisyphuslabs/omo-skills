@@ -9,10 +9,18 @@ skill=$repo/skills/omo-skills
 name=omo-skills
 mode=${1:-install}
 seen=' '
+case $mode in
+install | --uninstall) ;;
+*)
+	printf 'usage: sh install.sh [--uninstall]\n' >&2
+	exit 2
+	;;
+esac
 
 say() { printf '%s\n' "$*"; }
 
-# Keep the link out of `git status` when a skills directory is itself a git checkout.
+# Keep the link out of `git status` when a skills directory is itself a git checkout:
+# install lists it in .git/info/exclude, uninstall takes the line out again.
 exclude_from_git() {
 	dir=$1
 	git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
@@ -20,6 +28,12 @@ exclude_from_git() {
 	[ "$(cd "$top" && pwd -P)" = "$(cd "$dir" && pwd -P)" ] || return 0
 	file=$(git -C "$dir" rev-parse --git-path info/exclude)
 	case $file in /*) ;; *) file=$dir/$file ;; esac
+	if [ "$mode" = --uninstall ]; then
+		[ -f "$file" ] || return 0
+		grep -vx "/$name" "$file" >"$file.tmp" || true
+		mv "$file.tmp" "$file"
+		return 0
+	fi
 	mkdir -p "$(dirname "$file")"
 	grep -qx "/$name" "$file" 2>/dev/null || printf '/%s\n' "$name" >>"$file"
 }
@@ -28,6 +42,7 @@ exclude_from_git() {
 # directory (~/.claude/skills -> ~/.agents/skills) get one link.
 link_into() {
 	dir=$1
+	if [ "$mode" = --uninstall ] && [ ! -d "$dir" ]; then return 0; fi
 	mkdir -p "$dir"
 	real=$(cd "$dir" && pwd -P)
 	case $seen in *" $real "*) return 0 ;; esac
@@ -35,6 +50,7 @@ link_into() {
 	target=$real/$name
 	if [ "$mode" = --uninstall ]; then
 		[ -L "$target" ] && rm "$target" && say "removed $target"
+		exclude_from_git "$real"
 		return 0
 	fi
 	if [ -e "$target" ] && [ ! -L "$target" ]; then
@@ -73,7 +89,10 @@ copy_into() {
 
 bin=$HOME/.local/bin/$name
 if [ "$mode" = --uninstall ]; then
-	[ -L "$bin" ] && rm "$bin" && say "removed $bin"
+	if [ -L "$bin" ]; then
+		rm "$bin"
+		say "removed $bin"
+	fi
 else
 	mkdir -p "$HOME/.local/bin"
 	ln -sfn "$skill/scripts/$name" "$bin"
