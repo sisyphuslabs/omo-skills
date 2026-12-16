@@ -83,6 +83,38 @@ skill_roots() {
 	return 0
 }
 
+# Cut each line to $1 bytes at a space, so a multibyte character is never split.
+clip() {
+	LC_ALL=C awk -v max="$1" '{
+		if (length($0) > max) { $0 = substr($0, 1, max); sub(/ +[^ ]*$/, "") }
+		print
+	}'
+}
+
+# Refuse a path that could leave the memory repo.
+inside_memory() {
+	case /$1/ in //* | */../*) die "path must be relative to the memory repo, without '..': $1" ;; esac
+}
+
+# omo stops projecting a system/ block at its frontmatter `expires:` instant, and a
+# bare date means 00:00 UTC. A value this cannot compare never hides a block.
+expired() {
+	LC_ALL=C awk -v now="$2" '
+		BEGIN { r = 1 }
+		NR == 1 { if ($0 != "---") exit; next }
+		$0 == "---" { exit }
+		/^expires:/ {
+			v = $0; sub(/^expires:[ \t]*/, "", v); gsub(/["\047 \t]/, "", v)
+			if (v ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9](T[0-9:.]+Z)?$/) {
+				sub(/Z$/, "", v)
+				if ((now "") >= (v "")) r = 0
+			}
+			exit
+		}
+		END { exit r }
+	' "$1"
+}
+
 # The description field of a SKILL.md frontmatter, folded onto one line.
 skill_description() {
 	awk '
@@ -112,7 +144,7 @@ list_skills() {
 			name=$(basename "$(dirname "$f")")
 			case $seen in *" $name "*) continue ;; esac
 			seen="$seen$name "
-			desc=$(skill_description "$f" | cut -c 1-200)
+			desc=$(skill_description "$f" | clip 200)
 			printf '%s\t%s\t%s\n' "$name" "$source" "$desc"
 		done
 	done
@@ -148,18 +180,50 @@ cmd_where() {
 	done
 }
 
+# Agent shells cap command output, so memory prints in parts of at most
+# OMO_SKILLS_PART_BYTES, each ending on the command for the next part.
 cmd_memory() {
+	[ $# -le 1 ] || die "usage: omo-skills memory [part]"
+	part=${1:-1}
+	case $part in *[!0-9]* | 0) die "usage: omo-skills memory [part]" ;; esac
 	mem=$(need_memory)
+	now=$(date -u +%Y-%m-%dT%H:%M:%S)
 	find "$mem/system" -name '*.md' -type f | LC_ALL=C sort | while read -r f; do
+		expired "$f" "$now" && continue
 		printf '<<< %s >>>\n' "${f#"$mem"/}"
 		cat "$f"
 		printf '\n'
-	done
+	done | LC_ALL=C awk -v part="$part" -v max="${OMO_SKILLS_PART_BYTES:-24000}" '
+		BEGIN { p = 1 }
+		{
+			n = length($0) + 1
+			if (used > 0 && used + n > max) { p++; used = 0; fresh = 1 }
+			used += n
+			if ($0 ~ /^<<< .* >>>$/) head = $0
+			else if (fresh && p == part) print head " (continued)"
+			fresh = 0
+			if (p == part) print
+		}
+		END {
+			if (part > p) { printf "omo-skills: memory has %d part(s)\n", p > "/dev/stderr"; exit 1 }
+			if (part < p) printf "[part %d of %d. NEXT: omo-skills memory %d]\n", part, p, part + 1
+			else if (p > 1) printf "[part %d of %d. End of memory.]\n", part, p
+		}
+	'
 }
 
 cmd_index() {
+	[ $# -le 1 ] || die "usage: omo-skills index [dir]"
 	mem=$(need_memory)
-	(cd "$mem" && find . -name '*.md' -type f ! -path './system/*' ! -path './.git/*' | sed 's|^\./||' | LC_ALL=C sort)
+	if [ $# -eq 0 ]; then
+		(cd "$mem" && find . -name '*.md' -type f ! -path './system/*' ! -path './.git/*') |
+			sed -e 's|^\./||' -e 's|/[^/]*$|/|' -e '/\//!s|.*|./|' |
+			awk '{ c[$0]++ } END { for (d in c) printf "%s\t%d\n", d, c[d] }' | LC_ALL=C sort
+		return 0
+	fi
+	inside_memory "$1"
+	[ -d "$mem/$1" ] || die "no such memory directory: $1"
+	(cd "$mem" && find "./${1%/}" -name '*.md' -type f ! -path './.git/*') | sed 's|^\./||' | LC_ALL=C sort
 }
 
 cmd_recall() {
@@ -167,15 +231,23 @@ cmd_recall() {
 	mem=$(need_memory)
 	pattern=$(printf '%s|' "$@")
 	pattern=${pattern%|}
-	grep -rIilE --include='*.md' --exclude-dir=.git -- "$pattern" "$mem" 2>/dev/null | head -n 30 | while read -r f; do
+	tab=$(printf '\t')
+	# One "count<TAB>file" line per matching file, most matching lines first.
+	ranked=$( (grep -rIicE --include='*.md' --exclude-dir=.git -- "$pattern" "$mem" 2>/dev/null || true) |
+		awk '{ n = $0; sub(/.*:/, "", n); if (n + 0 > 0) { sub(/:[0-9]+$/, ""); print n "\t" $0 } }' |
+		LC_ALL=C sort -t "$tab" -k1,1nr -k2,2)
+	[ -n "$ranked" ] || return 0
+	printf '%s\n' "$ranked" | head -n 20 | while IFS="$tab" read -r _ f; do
 		printf '== %s\n' "${f#"$mem"/}"
-		grep -inE -m 3 -- "$pattern" "$f" | cut -c 1-300
+		grep -inE -m 3 -- "$pattern" "$f" | clip 200
 	done
+	total=$(printf '%s\n' "$ranked" | wc -l | tr -d ' ')
+	[ "$total" -le 20 ] || printf '[20 of %s matching files shown, most matches first. Use a rarer word for the rest.]\n' "$total"
 }
 
 cmd_read() {
 	[ $# -eq 1 ] || die "usage: omo-skills read <path inside the memory repo>"
-	case $1 in /* | *..*) die "path must be relative to the memory repo, without '..': $1" ;; esac
+	inside_memory "$1"
 	mem=$(need_memory)
 	[ -f "$mem/$1" ] || die "no such memory file: $1"
 	cat "$mem/$1"
@@ -197,9 +269,9 @@ omo-skills: use the skills and memory of the omo installed on this machine.
   omo-skills list               every skill: name, source, description
   omo-skills show <skill>       a skill's SKILL.md (first line names its directory)
   omo-skills path <skill>       a skill's directory
-  omo-skills memory             the always-on memory blocks (system/), as omo loads them
-  omo-skills index              every other memory file, by path
-  omo-skills recall <word>...   memory files matching any word, with the matching lines
+  omo-skills memory [part]      the always-on memory blocks (system/), in parts; each part names the next
+  omo-skills index [dir]        other memory: files per directory, or the files under one directory
+  omo-skills recall <word>...   memory files matching any word, most matches first, with matching lines
   omo-skills read <path>        one memory file, path as printed by index or recall
   omo-skills update             pull this repo and re-run the installer
 EOF
@@ -223,8 +295,8 @@ path)
 	[ -n "$dir" ] || die "no skill named '$1' (see: omo-skills list)"
 	printf '%s\n' "$dir"
 	;;
-memory) cmd_memory ;;
-index) cmd_index ;;
+memory) cmd_memory "$@" ;;
+index) cmd_index "$@" ;;
 recall) cmd_recall "$@" ;;
 read) cmd_read "$@" ;;
 update) cmd_update ;;
